@@ -1,5 +1,4 @@
 import os
-import json
 from flask import Flask, request, abort
 from linebot.v3 import WebhookHandler
 from linebot.v3.exceptions import InvalidSignatureError
@@ -23,37 +22,74 @@ handler = WebhookHandler(CHANNEL_SECRET)
 POKER_DATA = fetch_poker_reference_data()
 USER_SESSIONS = {}
 
-def get_archetype_quick_reply():
+SUITS = [("♠ 黑桃", "s"), ("♥ 紅心", "h"), ("♦ 方塊", "d"), ("♣ 梅花", "c")]
+SUIT_SYMBOLS = {"s": "♠", "h": "♥", "d": "♦", "c": "♣"}
+RANKS = ["A", "K", "Q", "J", "T", "9", "8", "7", "6", "5", "4", "3", "2"]
+
+
+def make_suit_quick_reply():
     items = [
-        QuickReplyItem(action=MessageAction(label=name, text=f"類型:{name}"))
+        QuickReplyItem(action=MessageAction(label=label, text=f"SUIT:{code}"))
+        for label, code in SUITS
+    ]
+    return QuickReply(items=items)
+
+
+def make_rank_quick_reply(suit_code):
+    sym = SUIT_SYMBOLS[suit_code]
+    items = [
+        QuickReplyItem(action=MessageAction(label=f"{sym}{r}", text=f"RANK:{r}"))
+        for r in RANKS
+    ]
+    return QuickReply(items=items)
+
+
+def make_stack_quick_reply():
+    presets = ["50", "100", "150", "200", "300", "500"]
+    items = [QuickReplyItem(action=MessageAction(label=p, text=p)) for p in presets]
+    return QuickReply(items=items)
+
+
+def make_street_quick_reply():
+    streets = [
+        ("翻牌前 (無公牌)", "STREET:0"),
+        ("翻牌圈 (選3張公牌)", "STREET:3"),
+        ("轉牌圈 (選4張公牌)", "STREET:4"),
+    ]
+    items = [QuickReplyItem(action=MessageAction(label=l, text=t)) for l, t in streets]
+    return QuickReply(items=items)
+
+
+def make_pot_quick_reply():
+    presets = ["10", "20", "30", "50", "80", "100", "150", "200"]
+    items = [QuickReplyItem(action=MessageAction(label=p, text=p)) for p in presets]
+    return QuickReply(items=items)
+
+
+def make_archetype_quick_reply():
+    items = [
+        QuickReplyItem(action=MessageAction(label=name, text=f"TYPE:{name}"))
         for name in POKER_DATA["archetypes"].keys()
     ]
     return QuickReply(items=items)
 
-def get_action_quick_reply():
-    actions = ["翻前3-Bet推光", "翻牌圈C-Bet全下", "轉牌聽牌半詐唬", "河牌超池全下"]
-    items = [
-        QuickReplyItem(action=MessageAction(label=a, text=f"過程:{a}"))
-        for a in actions
-    ]
+
+def make_allin_quick_reply():
+    presets = ["30", "50", "80", "100", "150", "200"]
+    items = [QuickReplyItem(action=MessageAction(label=p, text=p)) for p in presets]
     return QuickReply(items=items)
 
-def parse_cards(card_str):
-    card_str = card_str.strip()
-    if len(card_str) % 2 != 0:
-        return None
-    cards = [card_str[i:i+2] for i in range(0, len(card_str), 2)]
-    formatted = []
-    for c in cards:
-        r, s = c[0].upper(), c[1].lower()
-        if r not in "AKQJT98765432" or s not in "shdc":
-            return None
-        formatted.append(r + s)
-    return formatted
+
+def format_cards_pretty(cards):
+    if not cards:
+        return "無 (Preflop)"
+    return " ".join([f"{SUIT_SYMBOLS[c[1]]}{c[0]}" for c in cards])
+
 
 @app.route("/", methods=["GET"])
 def health_check():
     return "Poker All-in Bot is running!", 200
+
 
 @app.route("/callback", methods=["POST"])
 def callback():
@@ -65,35 +101,198 @@ def callback():
         abort(400)
     return "OK"
 
+
 @handler.add(MessageEvent, message=TextMessageContent)
 def handle_message(event):
     user_id = event.source.user_id
     text = event.message.text.strip()
 
-    if text in ["開始", "計算", "start", "重設", "嗨", "你好"]:
-        USER_SESSIONS[user_id] = {"step": "archetype"}
-        reply = (
-            "♠️【單挑 All-in 勝率決策助手】♥️\n"
-            "步驟 1/4：請點擊下方按鈕選擇「對手類型」（自動帶入入池率/翻牌率基準），"
-            "或直接輸入自訂數據（格式：入池率 翻牌率 翻牌勝率，例如：25 65 52）："
-        )
-        send_reply(event.reply_token, reply, get_archetype_quick_reply())
-        return
-
-    session = USER_SESSIONS.get(user_id)
-    if not session:
-        USER_SESSIONS[user_id] = {"step": "archetype"}
+    # 重新開始 / 初始觸發
+    if text in ["開始", "計算", "start", "重設", "嗨", "你好"] or user_id not in USER_SESSIONS:
+        USER_SESSIONS[user_id] = {
+            "step": "hero_suit",
+            "hero": [],
+            "board": [],
+            "board_target": 0,
+            "pending_suit": None
+        }
         send_reply(
             event.reply_token,
-            "請輸入「開始」啟動牌局分析，或直接點選下方對手類型開始：",
-            get_archetype_quick_reply()
+            "♠️【單挑 All-in 勝率決策助手】♥️\n\n"
+            "步驟 1/6：請點選「你的第 1 張手牌」花色：",
+            make_suit_quick_reply()
         )
         return
 
-    # 步驟 1：對手數據
-    if session["step"] == "archetype":
-        if text.startswith("類型:"):
-            arch_name = text.replace("類型:", "")
+    session = USER_SESSIONS[user_id]
+    step = session["step"]
+
+    # --- 步驟 1A：選擇手牌花色 ---
+    if step == "hero_suit":
+        if not text.startswith("SUIT:"):
+            send_reply(event.reply_token, "請點擊下方按鈕選擇花色：", make_suit_quick_reply())
+            return
+        suit = text.split(":")[1]
+        session["pending_suit"] = suit
+        session["step"] = "hero_rank"
+        card_idx = len(session["hero"]) + 1
+        send_reply(
+            event.reply_token,
+            f"請點選「第 {card_idx} 張手牌」點數 ({SUIT_SYMBOLS[suit]})：",
+            make_rank_quick_reply(suit)
+        )
+        return
+
+    # --- 步驟 1B：選擇手牌點數 ---
+    if step == "hero_rank":
+        if not text.startswith("RANK:"):
+            send_reply(event.reply_token, "請點擊下方按鈕選擇點數：", make_rank_quick_reply(session["pending_suit"]))
+            return
+        rank = text.split(":")[1]
+        card = f"{rank}{session['pending_suit']}"
+        if card in session["hero"]:
+            send_reply(event.reply_token, "這張牌已經選過了喔！請重選這張牌的花色：", make_suit_quick_reply())
+            session["step"] = "hero_suit"
+            return
+
+        session["hero"].append(card)
+        if len(session["hero"]) < 2:
+            session["step"] = "hero_suit"
+            send_reply(
+                event.reply_token,
+                f"已選：{format_cards_pretty(session['hero'])}\n\n"
+                "請點選「你的第 2 張手牌」花色：",
+                make_suit_quick_reply()
+            )
+        else:
+            session["step"] = "hero_stack"
+            send_reply(
+                event.reply_token,
+                f"✅ 你的手牌：{format_cards_pretty(session['hero'])}\n\n"
+                "步驟 2/6：請點選或直接輸入「你的後手籌碼」金額：",
+                make_stack_quick_reply()
+            )
+        return
+
+    # --- 步驟 2：輸入我方後手 ---
+    if step == "hero_stack":
+        try:
+            val = float(text)
+            if val <= 0:
+                raise ValueError
+            session["hero_stack"] = val
+        except ValueError:
+            send_reply(event.reply_token, "請輸入大於 0 的數字（或點擊下方按鈕）：", make_stack_quick_reply())
+            return
+
+        session["step"] = "street"
+        send_reply(
+            event.reply_token,
+            f"✅ 你的後手：{session['hero_stack']}\n\n"
+            "步驟 3/6：請選擇目前的「牌局進度」：",
+            make_street_quick_reply()
+        )
+        return
+
+    # --- 步驟 3A：選擇牌局進度 (決定公牌張數) ---
+    if step == "street":
+        if not text.startswith("STREET:"):
+            send_reply(event.reply_token, "請點擊下方按鈕選擇牌局進度：", make_street_quick_reply())
+            return
+        target = int(text.split(":")[1])
+        session["board_target"] = target
+        session["board"] = []
+
+        if target == 0:
+            session["step"] = "pot"
+            send_reply(
+                event.reply_token,
+                "✅ 牌局進度：翻牌前 (無公牌)\n\n"
+                "步驟 4/6：請點選或輸入目前「底池金額」：",
+                make_pot_quick_reply()
+            )
+        else:
+            session["step"] = "board_suit"
+            send_reply(
+                event.reply_token,
+                f"請點選「第 1 張公牌」花色（共需選 {target} 張）：",
+                make_suit_quick_reply()
+            )
+        return
+
+    # --- 步驟 3B：選擇公牌花色 ---
+    if step == "board_suit":
+        if not text.startswith("SUIT:"):
+            send_reply(event.reply_token, "請點擊下方按鈕選擇公牌花色：", make_suit_quick_reply())
+            return
+        suit = text.split(":")[1]
+        session["pending_suit"] = suit
+        session["step"] = "board_rank"
+        idx = len(session["board"]) + 1
+        send_reply(
+            event.reply_token,
+            f"請點選「第 {idx} 張公牌」點數 ({SUIT_SYMBOLS[suit]})：",
+            make_rank_quick_reply(suit)
+        )
+        return
+
+    # --- 步驟 3C：選擇公牌點數 ---
+    if step == "board_rank":
+        if not text.startswith("RANK:"):
+            send_reply(event.reply_token, "請點擊下方按鈕選擇點數：", make_rank_quick_reply(session["pending_suit"]))
+            return
+        rank = text.split(":")[1]
+        card = f"{rank}{session['pending_suit']}"
+        if card in session["hero"] or card in session["board"]:
+            send_reply(event.reply_token, "這張牌已經在手牌或公牌出現過囉！請重選這張公牌花色：", make_suit_quick_reply())
+            session["step"] = "board_suit"
+            return
+
+        session["board"].append(card)
+        if len(session["board"]) < session["board_target"]:
+            session["step"] = "board_suit"
+            idx = len(session["board"]) + 1
+            send_reply(
+                event.reply_token,
+                f"目前公牌：{format_cards_pretty(session['board'])}\n"
+                f"請點選「第 {idx} 張公牌」花色：",
+                make_suit_quick_reply()
+            )
+        else:
+            session["step"] = "pot"
+            send_reply(
+                event.reply_token,
+                f"✅ 公牌完成：{format_cards_pretty(session['board'])}\n\n"
+                "步驟 4/6：請點選或輸入目前「底池金額」：",
+                make_pot_quick_reply()
+            )
+        return
+
+    # --- 步驟 4：輸入底池金額 ---
+    if step == "pot":
+        try:
+            val = float(text)
+            if val <= 0:
+                raise ValueError
+            session["pot"] = val
+        except ValueError:
+            send_reply(event.reply_token, "請輸入大於 0 的底池金額（或點擊下方按鈕）：", make_pot_quick_reply())
+            return
+
+        session["step"] = "archetype"
+        send_reply(
+            event.reply_token,
+            f"✅ 底池金額：{session['pot']}\n\n"
+            "步驟 5/6：請點選「對手類型」（自動帶入入池率/翻牌率基準），"
+            "或直接輸入三個數字（入池率 翻牌率 翻牌勝率，例如 25 65 52）：",
+            make_archetype_quick_reply()
+        )
+        return
+
+    # --- 步驟 5：對手類型 ---
+    if step == "archetype":
+        if text.startswith("TYPE:"):
+            arch_name = text.replace("TYPE:", "")
             arch = POKER_DATA["archetypes"].get(arch_name)
             if arch:
                 session["vpip"] = arch["vpip"]
@@ -108,103 +307,69 @@ def handle_message(event):
                 session["flop_win"] = int(parts[2])
                 session["arch_label"] = "自訂數據"
             else:
-                send_reply(event.reply_token, "格式不符喔！請點選下方按鈕，或輸入三個數字（例如：25 65 52）：", get_archetype_quick_reply())
+                send_reply(event.reply_token, "格式不符喔！請點選下方按鈕，或輸入三個數字（如 25 65 52）：", make_archetype_quick_reply())
                 return
 
-        session["step"] = "action"
+        session["step"] = "allin"
         send_reply(
             event.reply_token,
-            f"已設定對手：{session['arch_label']} (VPIP {session['vpip']}%)\n\n"
-            "步驟 2/4：請選擇當下牌局的「雙方行動過程」：",
-            get_action_quick_reply()
+            f"✅ 對手模型：{session['arch_label']} (VPIP {session['vpip']}%)\n\n"
+            "步驟 6/6：最後請點選或直接輸入「對手 All-in 金額」：",
+            make_allin_quick_reply()
         )
         return
 
-    # 步驟 2：牌局過程
-    if session["step"] == "action":
-        session["action"] = text.replace("過程:", "")
-        session["step"] = "cards"
-        send_reply(
-            event.reply_token,
-            "步驟 3/4：請輸入「你的手牌」與「目前公牌」\n"
-            "（s=黑桃, h=紅心, d=方塊, c=梅花）\n"
-            "• 翻牌圈範例：AhKh QhJh2c\n"
-            "• 翻牌前範例：QQ none"
-        )
-        return
-
-    # 步驟 3：手牌與公牌
-    if session["step"] == "cards":
-        parts = text.split()
-        if len(parts) != 2:
-            send_reply(event.reply_token, "請輸入兩組代碼（例如：AhKh QhJh2c，若無公牌請打 none）：")
-            return
-        hero = parse_cards(parts[0])
-        board = [] if parts[1].lower() == "none" else parse_cards(parts[1])
-        if not hero or len(hero) != 2 or board is None or len(board) not in [0, 3, 4]:
-            send_reply(event.reply_token, "牌面格式錯誤！手牌需 2 張、公牌需 0/3/4 張（例如：AhKd 9s8h2d）：")
-            return
-
-        session["hero"] = hero
-        session["board"] = board
-        session["step"] = "stacks"
-        send_reply(
-            event.reply_token,
-            "步驟 4/4：最後請輸入四個金額（用空白隔開）：\n"
-            "「底池金額 對手All-in金額 你的後手 對手後手」\n"
-            "• 範例：100 80 120 80"
-        )
-        return
-
-    # 步驟 4：籌碼與計算結果
-    if session["step"] == "stacks":
+    # --- 步驟 6：輸入對手 All-in 金額並輸出結果 ---
+    if step == "allin":
         try:
-            nums = [float(x) for x in text.split()]
-            if len(nums) != 4:
+            call_amt = float(text)
+            if call_amt <= 0:
                 raise ValueError
-            pot, call_amt, h_stack, v_stack = nums
         except ValueError:
-            send_reply(event.reply_token, "請輸入 4 個數字（底池 跟注額 你的後手 對手後手），例如：100 80 120 80")
+            send_reply(event.reply_token, "請輸入大於 0 的 All-in 金額（或點擊下方按鈕）：", make_allin_quick_reply())
             return
+
+        action_label = "翻前推光" if not session["board"] else "翻後全下"
 
         res = calculate_allin_ev(
             hero_cards_str=session["hero"],
             board_cards_str=session["board"],
-            pot_size=pot,
+            pot_size=session["pot"],
             call_amount=call_amt,
-            hero_stack=h_stack,
-            villain_stack=v_stack,
+            hero_stack=session["hero_stack"],
+            villain_stack=call_amt,
             vpip_pct=session["vpip"],
             flop_rate=session["flop_rate"],
             flop_win_rate=session["flop_win"],
-            action_context=session["action"],
+            action_context=action_label,
             ranked_hands=POKER_DATA["ranked_hands"]
         )
 
         if "error" in res:
-            send_reply(event.reply_token, f"⚠️ 計算錯誤：{res['error']}\n請輸入「開始」重新測試。")
+            send_reply(event.reply_token, f"⚠️ 計算錯誤：{res['error']}\n請輸入「開始」重試。")
             USER_SESSIONS.pop(user_id, None)
             return
 
-        board_display = " ".join(session["board"]) if session["board"] else "無 (Preflop)"
         report = (
             f"📊【單挑 All-in 勝率與 EV 報告】\n"
             f"━━━━━━━━━━━━━━\n"
-            f"🃏 你的手牌：{' '.join(session['hero'])}\n"
-            f"🎴 公共牌面：{board_display}\n"
+            f"🃏 你的手牌：{format_cards_pretty(session['hero'])}\n"
+            f"💰 你的後手：{session['hero_stack']}\n"
+            f"🎴 公共牌面：{format_cards_pretty(session['board'])}\n"
+            f"🏆 當前底池：{session['pot']}\n"
             f"👤 對手模型：{session['arch_label']} (VPIP {session['vpip']}% / 範圍 {res['combo_count']} 組合)\n"
-            f"⚡ 行動過程：{session['action']}\n"
-            f"💰 底池 / 有效跟注：{pot} / {res['effective_call']}\n"
+            f"🔥 對手 All-in：{call_amt} (有效跟注 {res['effective_call']})\n"
             f"━━━━━━━━━━━━━━\n"
             f"📈 預估勝率 (Equity)：{res['equity']}%\n"
             f"⚖️ 所需底池賠率：{res['pot_odds']}%\n"
             f"💵 跟注期望值 (EV)：{res['ev']:+.2f}\n"
             f"🎯 最終建議：{res['decision']}\n"
             f"━━━━━━━━━━━━━━\n"
-            f"輸入「開始」可進行下一局計算！"
+            f"輸入「開始」進行下一局分析！"
         )
         USER_SESSIONS.pop(user_id, None)
         send_reply(event.reply_token, report)
+
 
 def send_reply(reply_token, text, quick_reply=None):
     with ApiClient(configuration) as api_client:
@@ -215,6 +380,7 @@ def send_reply(reply_token, text, quick_reply=None):
                 messages=[TextMessage(text=text, quick_reply=quick_reply)]
             )
         )
+
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 5000))
