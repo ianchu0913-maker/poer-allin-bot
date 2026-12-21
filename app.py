@@ -1,5 +1,5 @@
 import os
-from flask import Flask, request, abort
+from flask import Flask, request, abort, render_template
 from linebot.v3 import WebhookHandler
 from linebot.v3.exceptions import InvalidSignatureError
 from linebot.v3.messaging import (
@@ -91,6 +91,11 @@ def health_check():
     return "Poker All-in Bot is running!", 200
 
 
+@app.route("/liff", methods=["GET"])
+def liff_page():
+    return render_template("index.html")
+
+
 @app.route("/callback", methods=["POST"])
 def callback():
     signature = request.headers.get("X-Line-Signature", "")
@@ -107,7 +112,50 @@ def handle_message(event):
     user_id = event.source.user_id
     text = event.message.text.strip()
 
-    # 重新開始 / 初始觸發
+    # --- 接收 LIFF 一頁式表單送來的完整牌局與下注過程 ---
+    if text.startswith("LIFF|"):
+        parts = text.split("|")
+        hero = parts[1].split(",")
+        board = [] if parts[2] == "none" else parts[2].split(",")
+        pot, call_amt, h_stack = float(parts[3]), float(parts[4]), float(parts[5])
+        vpip, f_rate, f_win = int(parts[6]), int(parts[7]), int(parts[8])
+        action_hist = parts[9]
+
+        res = calculate_allin_ev(
+            hero_cards_str=hero,
+            board_cards_str=board,
+            pot_size=pot,
+            call_amount=call_amt,
+            hero_stack=h_stack,
+            villain_stack=call_amt,
+            vpip_pct=vpip,
+            flop_rate=f_rate,
+            flop_win_rate=f_win,
+            action_context=action_hist,
+            ranked_hands=POKER_DATA["ranked_hands"]
+        )
+        if "error" in res:
+            send_reply(event.reply_token, f"⚠️ 計算錯誤：{res['error']}")
+            return
+
+        report = (
+            f"📊【單挑 All-in 勝率與 EV 報告】\n"
+            f"━━━━━━━━━━━━━━\n"
+            f"🃏 你的手牌：{format_cards_pretty(hero)}\n"
+            f"🎴 公共牌面：{format_cards_pretty(board)}\n"
+            f"💰 底池 / 後手 / All-in：{pot} / {h_stack} / {call_amt}\n"
+            f"👤 對手數據：VPIP {vpip}% / 翻牌率 {f_rate}% / 翻牌勝率 {f_win}%\n"
+            f"⚡ 行動過程：{action_hist}\n"
+            f"━━━━━━━━━━━━━━\n"
+            f"📈 預估勝率 (Equity)：{res['equity']}%\n"
+            f"⚖️ 所需底池賠率：{res['pot_odds']}%\n"
+            f"💵 跟注期望值 (EV)：{res['ev']:+.2f}\n"
+            f"🎯 最終建議：{res['decision']}"
+        )
+        send_reply(event.reply_token, report)
+        return
+
+    # --- 傳統聊天室按鍵流程（保留作為備用） ---
     if text in ["開始", "計算", "start", "重設", "嗨", "你好"] or user_id not in USER_SESSIONS:
         USER_SESSIONS[user_id] = {
             "step": "hero_suit",
@@ -127,7 +175,6 @@ def handle_message(event):
     session = USER_SESSIONS[user_id]
     step = session["step"]
 
-    # --- 步驟 1A：選擇手牌花色 ---
     if step == "hero_suit":
         if not text.startswith("SUIT:"):
             send_reply(event.reply_token, "請點擊下方按鈕選擇花色：", make_suit_quick_reply())
@@ -143,7 +190,6 @@ def handle_message(event):
         )
         return
 
-    # --- 步驟 1B：選擇手牌點數 ---
     if step == "hero_rank":
         if not text.startswith("RANK:"):
             send_reply(event.reply_token, "請點擊下方按鈕選擇點數：", make_rank_quick_reply(session["pending_suit"]))
@@ -174,7 +220,6 @@ def handle_message(event):
             )
         return
 
-    # --- 步驟 2：輸入我方後手 ---
     if step == "hero_stack":
         try:
             val = float(text)
@@ -194,7 +239,6 @@ def handle_message(event):
         )
         return
 
-    # --- 步驟 3A：選擇牌局進度 (決定公牌張數) ---
     if step == "street":
         if not text.startswith("STREET:"):
             send_reply(event.reply_token, "請點擊下方按鈕選擇牌局進度：", make_street_quick_reply())
@@ -220,7 +264,6 @@ def handle_message(event):
             )
         return
 
-    # --- 步驟 3B：選擇公牌花色 ---
     if step == "board_suit":
         if not text.startswith("SUIT:"):
             send_reply(event.reply_token, "請點擊下方按鈕選擇公牌花色：", make_suit_quick_reply())
@@ -236,7 +279,6 @@ def handle_message(event):
         )
         return
 
-    # --- 步驟 3C：選擇公牌點數 ---
     if step == "board_rank":
         if not text.startswith("RANK:"):
             send_reply(event.reply_token, "請點擊下方按鈕選擇點數：", make_rank_quick_reply(session["pending_suit"]))
@@ -268,7 +310,6 @@ def handle_message(event):
             )
         return
 
-    # --- 步驟 4：輸入底池金額 ---
     if step == "pot":
         try:
             val = float(text)
@@ -289,7 +330,6 @@ def handle_message(event):
         )
         return
 
-    # --- 步驟 5：對手類型 ---
     if step == "archetype":
         if text.startswith("TYPE:"):
             arch_name = text.replace("TYPE:", "")
@@ -319,7 +359,6 @@ def handle_message(event):
         )
         return
 
-    # --- 步驟 6：輸入對手 All-in 金額並輸出結果 ---
     if step == "allin":
         try:
             call_amt = float(text)
