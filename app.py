@@ -19,11 +19,10 @@ CHANNEL_SECRET = os.environ.get("CHANNEL_SECRET", "")
 configuration = Configuration(access_token=CHANNEL_ACCESS_TOKEN)
 handler = WebhookHandler(CHANNEL_SECRET)
 
-# 啟動時執行爬蟲建立基準資料庫
 POKER_DATA = fetch_poker_reference_data()
 
-# ⚠️ 請將這裡換成你的 LINE Developers LIFF URL
-LIFF_URL = 2013320647-LaTwqspw"
+# 你的專屬 LIFF URL
+LIFF_URL = "https://liff.line.me/2013320647-LaTwqspw"
 
 SUIT_SYMBOLS = {"s": "♠", "h": "♥", "d": "♦", "c": "♣"}
 
@@ -59,7 +58,6 @@ def callback():
 def handle_message(event):
     text = event.message.text.strip()
 
-    # 1. 接收 LIFF 表單送來的完整牌局與下注過程，直接計算勝率與 EV
     if text.startswith("LIFF|"):
         parts = text.split("|")
         hero = parts[1].split(",")
@@ -85,14 +83,19 @@ def handle_message(event):
             send_reply(event.reply_token, f"⚠️ 計算錯誤：{res['error']}")
             return
 
+        impact_text = "\n".join([f"• {note}" for note in res["impact_notes"]])
+
         report = (
             f"📊【單挑 All-in 勝率與 EV 報告】\n"
             f"━━━━━━━━━━━━━━\n"
             f"🃏 你的手牌：{format_cards_pretty(hero)}\n"
             f"🎴 公共牌面：{format_cards_pretty(board)}\n"
             f"💰 底池 / 後手 / All-in：{pot} / {h_stack} / {call_amt}\n"
-            f"👤 對手數據：VPIP {vpip}% / 翻牌率 {f_rate}% / 翻牌勝率 {f_win}%\n"
             f"⚡ 行動過程：{action_hist}\n"
+            f"━━━━━━━━━━━━━━\n"
+            f"🧠 下注行動如何影響計算：\n"
+            f"{impact_text}\n"
+            f"👉 對手起手牌範圍：{res['base_vpip']}% ➜ 調整為 {res['adjusted_vpip']}%（約 {res['combo_count']} 組牌）\n"
             f"━━━━━━━━━━━━━━\n"
             f"📈 預估勝率 (Equity)：{res['equity']}%\n"
             f"⚖️ 所需底池賠率：{res['pot_odds']}%\n"
@@ -102,7 +105,7 @@ def handle_message(event):
         send_reply(event.reply_token, report)
         return
 
-    # 2. 輸入「開始」或任何其他文字時，直接跳出「開啟 LIFF 表單」按鈕卡片
+    # 輸入「開始」或其他文字時，跳出 LIFF 表單卡片
     menu_msg = TemplateMessage(
         alt_text="點此開啟單挑 All-in 勝率計算表單",
         template=ButtonsTemplate(
