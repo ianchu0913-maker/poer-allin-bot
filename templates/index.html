@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>德州撲克單挑 All-in 勝率計算</title>
+  <script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>
+  <style>
+    * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+    body { margin: 0; padding: 12px; background: #f0ebf8; color: #202124; }
+    .header-card {
+      background: #fff; border-top: 8px solid #673ab7; border-radius: 8px;
+      padding: 16px; margin-bottom: 12px; box-shadow: 0 1px 3px rgba(0,0,0,0.12);
+    }
+    .header-card h1 { margin: 0 0 6px; font-size: 20px; }
+    .header-card p { margin: 0; font-size: 13px; color: #5f6368; }
+    .section-card {
+      background: #fff; border-radius: 8px; padding: 14px;
+      margin-bottom: 12px; box-shadow: 0 1px 2px rgba(0,0,0,0.1);
+    }
+    .section-title { font-size: 15px; font-weight: 600; margin-bottom: 10px; display: flex; justify-content: space-between; align-items: center; }
+    .clear-btn { font-size: 12px; color: #673ab7; background: none; border: none; cursor: pointer; padding: 2px 6px; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { padding: 7px 4px; text-align: center; border-bottom: 1px solid #f1f3f4; }
+    th { font-weight: 600; color: #3c4043; background: #fafafa; }
+    td:first-child, th:first-child { text-align: left; padding-left: 6px; font-weight: 500; }
+    tr:nth-child(even) td { background: #fbfaff; }
+    input[type="checkbox"], input[type="radio"] { width: 18px; height: 18px; accent-color: #673ab7; cursor: pointer; }
+    .suit-red { color: #d93025; }
+    .radio-item { display: flex; align-items: center; gap: 10px; padding: 8px 4px; font-size: 14px; border-bottom: 1px solid #f1f3f4; }
+    .radio-item:last-child { border-bottom: none; }
+    .num-row { display: flex; gap: 8px; }
+    .num-col { flex: 1; }
+    .num-col label { display: block; font-size: 12px; color: #5f6368; margin-bottom: 4px; }
+    .num-col input { width: 100%; padding: 8px 10px; border: 1px solid #dadce0; border-radius: 6px; font-size: 14px; }
+    .submit-btn {
+      width: 100%; padding: 14px; background: #673ab7; color: #fff;
+      border: none; border-radius: 8px; font-size: 16px; font-weight: bold;
+      cursor: pointer; margin-top: 4px; box-shadow: 0 2px 4px rgba(103,58,183,0.3);
+    }
+    .submit-btn:active { opacity: 0.85; }
+    .preview-bar {
+      font-size: 12px; color: #673ab7; background: #f3e8fd;
+      padding: 6px 10px; border-radius: 6px; margin-bottom: 8px;
+    }
+  </style>
+</head>
+<body>
+  <div class="header-card">
+    <h1>♠️ 德州撲克單挑 All-in 勝率計算</h1>
+    <p>請勾選牌面與各街雙方下注過程，完成後按最下方提交即可回傳至 LINE。</p>
+  </div>
+
+  <!-- 1. 我的手牌花色 -->
+  <div class="section-card">
+    <div class="section-title">
+      <span>我的手牌花色（選 2 張）</span>
+      <button class="clear-btn" onclick="clearGroup('hero')">清除</button>
+    </div>
+    <div class="preview-bar" id="heroPreview">已選：尚未選擇</div>
+    <div id="grid-hero"></div>
+  </div>
+
+  <!-- 2. 翻前下注 -->
+  <div class="section-card">
+    <div class="section-title">
+      <span>翻前下注</span>
+      <button class="clear-btn" onclick="clearGroup('act-pre')">清除</button>
+    </div>
+    <div id="grid-act-pre"></div>
+  </div>
+
+  <!-- 3. 翻牌圈底牌 -->
+  <div class="section-card">
+    <div class="section-title">
+      <span>翻牌圈底牌（選 3 張，未開牌免填）</span>
+      <button class="clear-btn" onclick="clearGroup('flop')">清除</button>
+    </div>
+    <div class="preview-bar" id="flopPreview">已選：無</div>
+    <div id="grid-flop"></div>
+  </div>
+
+  <!-- 4. 翻牌圈 flop 下注 -->
+  <div class="section-card">
+    <div class="section-title">
+      <span>翻牌圈 flop 下注</span>
+      <button class="clear-btn" onclick="clearGroup('act-flop')">清除</button>
+    </div>
+    <div id="grid-act-flop"></div>
+  </div>
+
+  <!-- 5. 轉牌 turn -->
+  <div class="section-card">
+    <div class="section-title">
+      <span>轉牌 turn（選 1 張，未開牌免填）</span>
+      <button class="clear-btn" onclick="clearGroup('turn')">清除</button>
+    </div>
+    <div class="preview-bar" id="turnPreview">已選：無</div>
+    <div id="grid-turn"></div>
+  </div>
+
+  <!-- 6. 轉牌 turn 下注 -->
+  <div class="section-card">
+    <div class="section-title">
+      <span>轉牌 turn 下注</span>
+      <button class="clear-btn" onclick="clearGroup('act-turn')">清除</button>
+    </div>
+    <div id="grid-act-turn"></div>
+  </div>
+
+  <!-- 7. 河牌 river -->
+  <div class="section-card">
+    <div class="section-title">
+      <span>河牌 river（選 1 張，未開牌免填）</span>
+      <button class="clear-btn" onclick="clearGroup('river')">清除</button>
+    </div>
+    <div class="preview-bar" id="riverPreview">已選：無</div>
+    <div id="grid-river"></div>
+  </div>
+
+  <!-- 8. 河牌 river 下注 -->
+  <div class="section-card">
+    <div class="section-title">
+      <span>河牌 river 下注</span>
+      <button class="clear-btn" onclick="clearGroup('act-river')">清除</button>
+    </div>
+    <div id="grid-act-river"></div>
+  </div>
+
+  <!-- 9. 對手類型 -->
+  <div class="section-card">
+    <div class="section-title">對手類型</div>
+    <label class="radio-item"><input type="radio" name="villainType" value="跟注站" /> 跟注站</label>
+    <label class="radio-item"><input type="radio" name="villainType" value="緊兇" checked /> 緊兇</label>
+    <label class="radio-item"><input type="radio" name="villainType" value="鬆兇" /> 鬆兇</label>
+    <label class="radio-item"><input type="radio" name="villainType" value="標準無特點" /> 標準無特點</label>
+  </div>
+
+  <!-- 10. 籌碼與底池金額 -->
+  <div class="section-card">
+    <div class="section-title">籌碼、底池與對手 All-in 金額</div>
+    <div class="num-row">
+      <div class="num-col"><label>我方後手</label><input type="number" id="heroStack" inputmode="decimal" value="100" /></div>
+      <div class="num-col"><label>目前底池</label><input type="number" id="potSize" inputmode="decimal" value="30" /></div>
+      <div class="num-col"><label>對手 All-in</label><input type="number" id="callAmt" inputmode="decimal" value="70" /></div>
+    </div>
+  </div>
+
+  <button class="submit-btn" onclick="submitForm()">提交並計算勝率與 EV</button>
+
+  <script>
+    const RANKS = ["A","K","Q","J","T","9","8","7","6","5","4","3","2"];
+    const SUITS = [
+      { label: "黑桃", code: "s", sym: "♠", cls: "" },
+      { label: "梅花", code: "c", sym: "♣", cls: "" },
+      { label: "紅心", code: "h", sym: "♥", cls: "suit-red" },
+      { label: "方塊", code: "d", sym: "♦", cls: "suit-red" }
+    ];
+    const SUIT_SYM = { s: "♠", c: "♣", h: "♥", d: "♦" };
+
+    const PREFLOP_ACTIONS = [
+      "後位優勢", "雙方limp", "check", "raise 2-3BB",
+      "3-bet 9BB", "3-bet 12BB", "4-bet 20BB", "4-bet 27-30BB", "all in"
+    ];
+    const POSTFLOP_ACTIONS = [
+      "後位優勢", "check", "bet 1/3pot", "bet 1/2pot", "bet 2/3pot",
+      "bet 100%pot", "bet >1.5pot", "raise 3*bet", "check-raise 3*raise", "all in"
+    ];
+
+    const VILLAIN_STATS = {
+      "跟注站": { vpip: 48, flopRate: 40, flopWin: 60 },
+      "緊兇": { vpip: 22, flopRate: 68, flopWin: 50 },
+      "鬆兇": { vpip: 34, flopRate: 75, flopWin: 53 },
+      "標準無特點": { vpip: 28, flopRate: 60, flopWin: 50 }
+    };
+
+    const CARD_LIMITS = { hero: 2, flop: 3, turn: 1, river: 1 };
+
+    function renderCardGrid(group) {
+      const container = document.getElementById(`grid-${group}`);
+      let html = `<table><thead><tr><th></th>`;
+      SUITS.forEach(s => { html += `<th class="${s.cls}">${s.label}</th>`; });
+      html += `</tr></thead><tbody>`;
+      RANKS.forEach(r => {
+        html += `<tr><td>${r}</td>`;
+        SUITS.forEach(s => {
+          const val = r + s.code;
+          html += `<td><input type="checkbox" name="${group}" value="${val}" onchange="onCardChange('${group}', this)" /></td>`;
+        });
+        html += `</tr>`;
+      });
+      html += `</tbody></table>`;
+      container.innerHTML = html;
+    }
+
+    function renderActionGrid(group, actions) {
+      const container = document.getElementById(`grid-${group}`);
+      let html = `<table><thead><tr><th></th><th>我方</th><th>對方</th></tr></thead><tbody>`;
+      actions.forEach(act => {
+        html += `<tr><td>${act}</td>
+          <td><input type="checkbox" name="${group}" value="我方:${act}" /></td>
+          <td><input type="checkbox" name="${group}" value="對方:${act}" /></td>
+        </tr>`;
+      });
+      html += `</tbody></table>`;
+      container.innerHTML = html;
+    }
+
+    function onCardChange(group, el) {
+      const allChecked = Array.from(document.querySelectorAll(`input[name="${group}"]:checked`));
+      if (allChecked.length > CARD_LIMITS[group]) {
+        el.checked = false;
+        alert(`這個區塊最多只能選 ${CARD_LIMITS[group]} 張牌！`);
+        return;
+      }
+      if (el.checked) {
+        ["hero","flop","turn","river"].forEach(g => {
+          if (g !== group) {
+            const dup = document.querySelector(`input[name="${g}"][value="${el.value}"]:checked`);
+            if (dup) {
+              el.checked = false;
+              alert(`這張牌 (${SUIT_SYM[el.value[1]]}${el.value[0]}) 已經在其他區塊選過囉！`);
+            }
+          }
+        });
+      }
+      updateCardPreviews();
+    }
+
+    function updateCardPreviews() {
+      ["hero","flop","turn","river"].forEach(g => {
+        const vals = Array.from(document.querySelectorAll(`input[name="${g}"]:checked`)).map(x => x.value);
+        const text = vals.length ? vals.map(c => SUIT_SYM[c[1]] + c[0]).join(" ") : (g === "hero" ? "尚未選擇" : "無");
+        document.getElementById(`${g}Preview`).textContent = `已選：${text}`;
+      });
+    }
+
+    function clearGroup(group) {
+      document.querySelectorAll(`input[name="${group}"]:checked`).forEach(el => el.checked = false);
+      if (CARD_LIMITS[group]) updateCardPreviews();
+    }
+
+    function getChecked(group) {
+      return Array.from(document.querySelectorAll(`input[name="${group}"]:checked`)).map(el => el.value);
+    }
+
+    async function submitForm() {
+      const hero = getChecked("hero");
+      const flop = getChecked("flop");
+      const turn = getChecked("turn");
+      const river = getChecked("river");
+
+      if (hero.length !== 2) { alert("請在「我的手牌花色」選滿 2 張牌！"); return; }
+      const board = [...flop, ...turn, ...river];
+      if (![0, 3, 4, 5].includes(board.length)) {
+        alert("公牌總數必須是 0（翻前）、3（翻牌）、4（轉牌）或 5（河牌）張！");
+        return;
+      }
+
+      const vType = document.querySelector('input[name="villainType"]:checked')?.value || "緊兇";
+      const stats = VILLAIN_STATS[vType];
+
+      const logParts = [];
+      const pre = getChecked("act-pre"); if (pre.length) logParts.push(`[翻前] ${pre.join(",")}`);
+      const flp = getChecked("act-flop"); if (flp.length) logParts.push(`[翻牌] ${flp.join(",")}`);
+      const trn = getChecked("act-turn"); if (trn.length) logParts.push(`[轉牌] ${trn.join(",")}`);
+      const rvr = getChecked("act-river"); if (rvr.length) logParts.push(`[河牌] ${rvr.join(",")}`);
+
+      const actionHist = logParts.length ? logParts.join(" → ") : "無";
+
+      const payload = [
+        "LIFF",
+        hero.join(","),
+        board.join(",") || "none",
+        document.getElementById("potSize").value || "0",
+        document.getElementById("callAmt").value || "0",
+        document.getElementById("heroStack").value || "0",
+        stats.vpip,
+        stats.flopRate,
+        stats.flopWin,
+        `${vType} | ${actionHist}`
+      ].join("|");
+
+      try {
+        await liff.sendMessages([{ type: "text", text: payload }]);
+        liff.closeWindow();
+      } catch (e) {
+        alert("送出失敗，請確認是從 LINE 內開啟此連結：" + e.message);
+      }
+    }
+
+    renderCardGrid("hero");
+    renderActionGrid("act-pre", PREFLOP_ACTIONS);
+    renderCardGrid("flop");
+    renderActionGrid("act-flop", POSTFLOP_ACTIONS);
+    renderCardGrid("turn");
+    renderActionGrid("act-turn", POSTFLOP_ACTIONS);
+    renderCardGrid("river");
+    renderActionGrid("act-river", POSTFLOP_ACTIONS);
+
+    window.onload = () => {
+      liff.init({ liffId: "2013320647-LaTwqspw" }).catch(err => console.log("LIFF init:", err));
+    };
+  </script>
+</body>
+</html>
